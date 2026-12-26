@@ -99,3 +99,11 @@ textarea{width:100%;padding:.7rem .9rem;border-radius:12px;border:1px solid var(
 .kt input[type=radio]{width:22px;height:22px;accent-color:var(--ac);cursor:pointer}
 .hint{font-size:.82rem;color:var(--mut);margin-bottom:.6rem}
 .s-Istimewa{background:rgba(34,211,238,.18);color:var(--in)}.s-Baik{background:rgba(52,211,153,.18);color:var(--ok)}.s-Memadai{background:rgba(251,191,36,.18);color:var(--wr)}.s-Kurang,.s-Nonaktif{background:rgba(251,113,133,.18);color:var(--er)}
+
+/* gambar soal */
+.qimg{display:block;max-height:420px;object-fit:contain;background:#fff;cursor:zoom-in}
+.noselect img#qImg{pointer-events:auto}
+.imgerr{padding:.8rem 1rem;border-radius:12px;border:1px dashed var(--er);color:var(--er);font-size:.85rem;margin-bottom:1rem}
+.zoom{z-index:105;grid-template-rows:minmax(0,1fr) auto;justify-items:center;gap:.8rem;cursor:zoom-out}
+.zoom img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;border-radius:12px;pointer-events:none}
+.zoom .btn-g{background:var(--bg2)}

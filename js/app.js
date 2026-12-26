@@ -78,6 +78,27 @@ function mulai() {
     view('v-exam'); drawQ(); startTimer(); flush(); guardOn();
   });
 }
+/** Link Google Drive "Bagikan" adalah halaman web, bukan file gambar → ubah ke alamat gambarnya */
+function driveId(url) {
+  const m = /^https?:\/\/(?:(?:drive|docs)\.google\.com\/(?:(?:a\/[^/]+\/)?file\/(?:u\/\d+\/)?d\/|(?:u\/\d+\/)?(?:open|uc|thumbnail)\?(?:[^#]*&)?id=)|lh3\.googleusercontent\.com\/d\/)([\w-]{20,})/.exec(String(url || '').trim());
+  return m ? m[1] : '';
+}
+function sumberGambar(url) {
+  const id = driveId(url);
+  return id ? ['https://drive.google.com/thumbnail?id=' + id + '&sz=w1600', 'https://lh3.googleusercontent.com/d/' + id + '=w1600'] : [String(url).trim()];
+}
+/** memuat gambar; bila alamat pertama gagal dicoba cadangannya, bila semua gagal tampilkan pesan */
+function pasangGambar(img, err, url, pesan) {
+  if (url && img.dataset.url === url && !img.hidden) return; // soal digambar ulang saat memilih jawaban: jangan muat lagi
+  img.onload = img.onerror = null; img.removeAttribute('src'); img.hidden = true; err.hidden = true; img.dataset.url = url || '';
+  if (!url) return;
+  const src = sumberGambar(url); let i = 0;
+  img.referrerPolicy = 'no-referrer'; img.hidden = false;
+  img.onerror = () => { if (++i < src.length) img.src = src[i]; else { img.hidden = true; err.textContent = pesan; err.hidden = false; } };
+  img.src = src[0];
+}
+function perbesar(src) { $('zImg').referrerPolicy = 'no-referrer'; $('zImg').src = src; $('zoom').hidden = false; }
+function tutupZoom() { $('zoom').hidden = true; }
 const NT = { PG: 'Pilihan Ganda', PGK: 'Pilihan Ganda Kompleks', KATEGORI: 'PG Kompleks Kategori' };
 const bagian = j => String(j || '').split(',').filter(Boolean);
 /** terjawab penuh? KATEGORI: semua pernyataan sudah ditanggapi */
@@ -86,7 +107,7 @@ function drawQ() {
   const q = S.soal[S.i]; if (!q) return; const a = S.jw[q.id] || {};
   $('qNo').textContent = `Soal ${S.i + 1} dari ${S.soal.length}`; $('qB').textContent = NT[q.tipe];
   $('qSti').hidden = !q.stimulus; $('qSti').textContent = q.stimulus || '';
-  $('qTx').textContent = q.teks; $('qImg').hidden = !q.img; if (q.img) $('qImg').src = q.img;
+  $('qTx').textContent = q.teks; tutupZoom(); pasangGambar($('qImg'), $('qImgErr'), q.img, 'Gambar soal gagal dimuat. Muat ulang soal ini atau lapor ke pengawas.');
   const pilihan = bagian(a.j);
   if (q.tipe === 'KATEGORI') {
     $('qOp').innerHTML = `<div class="hint">Tentukan jawaban untuk setiap pernyataan.</div><div class="tw"><table class="kt"><thead><tr><th style="text-align:left;width:auto">Pernyataan</th><th>${esc(q.label[0])}</th><th>${esc(q.label[1])}</th></tr></thead><tbody>${q.opsi.map((o, k) =>
@@ -150,7 +171,7 @@ function submit(auto) {
   kirim();
 }
 function hasil(d) {
-  guardOff(); $('lck').hidden = true; $('wrn').hidden = true; dlgClose();
+  tutupZoom(); guardOff(); $('lck').hidden = true; $('wrn').hidden = true; dlgClose();
   $('rM').textContent = d.mapel + (d.tampil ? '' : ' · Jawaban Anda sudah tersimpan. Hasil diumumkan oleh panitia.');
   $('rBox').hidden = !d.tampil;
   if (d.tampil) { $('rN').textContent = d.nilai; $('rV').textContent = d.kategori; $('rV').className = 'bd s-' + d.kategori; $('rD').textContent = `Benar ${d.benar} dari ${d.jumlah} soal`; }
@@ -280,6 +301,11 @@ function formSoal(r) {
     ['stimulus', 'Stimulus / bacaan (opsional; samakan teksnya untuk soal grup)', 'textarea', 1], ['pertanyaan', 'Pertanyaan', 'textarea'], ['a', 'Pilihan / Pernyataan A', 'text'], ['b', 'Pilihan / Pernyataan B', 'text'], ['c', 'Pilihan / Pernyataan C', 'text', 1], ['d', 'Pilihan / Pernyataan D', 'text', 1], ['e', 'Pilihan / Pernyataan E', 'text', 1],
     ['kunci', 'Kunci — PG: B · PGK: A,C · KATEGORI: 1,2,1 (1 = label pertama, 2 = label kedua)', 'text'], ['label', 'Label KATEGORI (kosong = Benar|Salah)', 'text', 1], ['bobot', 'Bobot (kosong = 1)', 'number', 1], ['gambar', 'URL gambar (opsional)', 'text', 1]],
     d => simpanForm('simpanSoal', d, e, 'soal'), r || { mapel: g ? S.u.mapel : '', tipe: 'PG' });
+  // pratinjau: admin langsung tahu apakah link gambar bisa dibuka peserta
+  const inp = $('f_gambar');
+  inp.insertAdjacentHTML('afterend', '<img id="pvImg" class="qimg mt-2" hidden alt="Pratinjau gambar"><div id="pvErr" class="imgerr" hidden></div>');
+  const lihat = () => pasangGambar($('pvImg'), $('pvErr'), inp.value.trim(), 'Gambar tidak bisa dimuat. Di Google Drive: Bagikan → Akses umum → "Siapa saja yang memiliki link", dan pastikan link menuju file gambar, bukan folder.');
+  inp.addEventListener('change', lihat); lihat();
 }
 function hapusSemua() {
   frm('Hapus SEMUA soal', [['k', 'Ketik HAPUS untuk konfirmasi (tidak bisa dibatalkan)', 'text']],
@@ -351,7 +377,7 @@ function guardOn() {
   $('wm').textContent = Array(80).fill(S.u.nama + ' · ' + S.u.id).join('   ');
 }
 function guardOff() { AC.on = false; document.body.classList.remove('noselect'); $('wm').textContent = ''; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }
-function showLock() { AC.on = false; $('wrn').hidden = true; dlgClose(); $('lck').hidden = false; }
+function showLock() { AC.on = false; tutupZoom(); $('wrn').hidden = true; dlgClose(); $('lck').hidden = false; }
 function warn(t, b) { $('wT').textContent = t; $('wB').textContent = b; $('wrn').hidden = false; $('wOk').onclick = () => { $('wrn').hidden = true; reqFs(); }; }
 function viol(j) {
   if (!AC.on || S.kirim || Date.now() - AC.last < 2500) return; AC.last = Date.now();

@@ -24,6 +24,7 @@
 <div id="frm" class="dlg" hidden><div class="gl p-4 w-100"><h5 id="fT"></h5><div id="fB"></div>
   <div class="d-flex gap-2 justify-content-end mt-3"><button class="btn-g" onclick="$('frm').hidden=true">Batal</button><button class="btn-p" id="fOk">Simpan</button></div></div></div>
 
+<div id="zoom" class="dlg zoom" hidden onclick="tutupZoom()"><img id="zImg" alt="Gambar soal diperbesar"><button class="btn-g" type="button">Tutup</button></div>
 <div id="wm" class="wm" aria-hidden="true"></div>
 <div id="wrn" class="dlg" hidden style="z-index:110"><div class="gl p-4 text-center"><div class="logo er"><i class="bi bi-exclamation-triangle"></i></div><h4 id="wT"></h4><p id="wB" class="mut"></p><button class="btn-p w-100" id="wOk">Saya mengerti, kembali ke ujian</button></div></div>
 <div id="lck" class="dlg" hidden style="z-index:120;background:var(--bg1)"><div class="gl p-4 text-center"><div class="logo er"><i class="bi bi-lock-fill"></i></div><h3>Ujian Dikunci</h3><p class="mut">Pelanggaran terdeteksi berulang kali. Hubungi pengawas agar kunci dibuka. Waktu ujian tetap berjalan.</p><button class="btn-p w-100" onclick="mulai()">Periksa Status Kunci</button><button class="btn-g w-100 mt-2" onclick="logout()">Keluar</button></div></div>
@@ -82,7 +83,8 @@
       <div class="gl p-4">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3"><b id="qNo"></b><span class="pill" id="qB"></span></div>
         <div id="qSti" class="stim" hidden></div>
-        <img id="qImg" class="qimg" hidden alt="Gambar soal">
+        <img id="qImg" class="qimg" hidden alt="Gambar soal" title="Klik untuk memperbesar" onclick="perbesar(this.src)">
+        <div id="qImgErr" class="imgerr" hidden></div>
         <div id="qTx" class="qtx"></div>
         <div id="qOp"></div>
         <div class="d-flex justify-content-between flex-wrap gap-2 mt-3">
