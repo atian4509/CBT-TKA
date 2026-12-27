@@ -1,5 +1,5 @@
 /** CBT TKA — Frontend SPA. Token sesi hanya disimpan di memori. */
-const S = { tok: null, u: null, page: 'overview', cache: {}, ses: null, soal: [], jw: {}, i: 0, akhir: 0, q: {}, ch: {}, tm: null, sv: null, rf: null, busy: 0, kirim: false };
+const S = { tok: null, u: null, epoch: 0, page: 'overview', ses: null, soal: [], jw: {}, i: 0, akhir: 0, q: {}, ch: {}, tm: null, sv: null, rf: null, busy: 0, kirim: false };
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const view = id => document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== id);
@@ -8,18 +8,60 @@ function dlg(t, b, fn) { $('dT').textContent = t; $('dB').textContent = b; $('dl
 function dlgClose() { $('dlg').hidden = true; }
 function theme() { const n = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = n; try { localStorage.setItem('cbt_theme', n); } catch (e) {} }
 
-/** Pemanggil backend */
-function api(fn, args, ok, quiet, fail) {
+/** Pemanggil backend. Aksi yang aman diulang dicoba lagi otomatis saat server sibuk / jaringan goyang. */
+const ULANG = ['infoPublik', 'muat', 'dashboard', 'tabel', 'getPengaturan', 'cekToken', 'mulaiUjian', 'simpan', 'selesai'];
+const jeda = ms => new Promise(ok => setTimeout(ok, ms));
+async function kirimServer(isi, coba) {
+  const ctrl = new AbortController(), batas = setTimeout(() => ctrl.abort(), 45000);
+  try {
+    const r = await fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(isi), signal: ctrl.signal });
+    return JSON.parse(await r.text());
+  } catch (e) {
+    if (ULANG.includes(isi.fn) && coba < 2) { await jeda(800 * (coba + 1) + Math.random() * 1200); return kirimServer(isi, coba + 1); }
+    throw e;
+  } finally { clearTimeout(batas); }
+}
+const urlSah = () => /^https:\/\/script\.google\.com\/(a\/(macros\/)?[^/]+\/)?(macros\/)?s\/[\w-]+\/exec$/.test(GAS_URL) || /^http:\/\/localhost[:/]/.test(GAS_URL);
+/** petunjuk di halaman masuk bila server tidak bisa dihubungi */
+function bantuKoneksi(tampil) {
+  const b = $('bantu'); b.hidden = !tampil; if (!tampil) return;
+  b.innerHTML = !urlSah()
+    ? '<b>Alamat server salah.</b> Isi <code>js/config.js</code> dengan URL Web App Apps Script yang berakhiran <code>/exec</code>.'
+    : `<b>Server tidak terjangkau.</b> <a href="${esc(GAS_URL)}" target="_blank" rel="noopener">Buka alamat server</a>. Seharusnya tampil teks berisi <code>"success":true</code>. Bila diminta login Google, ubah deployment menjadi <i>Who has access: Anyone</i>. Bila tampil halaman error, jalankan fungsi <code>pasang</code> lalu deploy <i>New version</i>.`;
+}
+function api(fn, args, ok, quiet, fail, sesudah) {
   if (!quiet) { S.busy++; $('bar').classList.add('on'); }
-  const done = () => { if (!quiet && --S.busy <= 0) $('bar').classList.remove('on'); };
-  const err = m => { if (/Sesi berakhir/.test(m)) { toast(m, 'err'); return logout(true); } fail ? fail(m) : (toast(m || 'Gagal', 'err'), unlock()); };
-  if (!GAS_URL || GAS_URL.indexOf('ISI_') === 0) { done(); return err('GAS_URL belum diisi di js/config.js'); }
-  fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: args }) })
-    .then(r => r.json())
-    .then(r => { done(); r && r.success ? ok && ok(r.data, r.message) : err(r && r.message); },
-          e => { done(); err('Gagal terhubung ke server: ' + e.message); });
+  const done = () => { if (!quiet && --S.busy <= 0) { S.busy = 0; $('bar').classList.remove('on'); } };
+  const tok = S.tok;
+  const err = m => {
+    if (/Sesi berakhir/.test(m)) { if (tok === S.tok) { toast(m, 'err'); logout(true); } return; }
+    fail ? fail(m) : (toast(m || 'Gagal', 'err'), unlock());
+  };
+  if (!GAS_URL || GAS_URL.indexOf('ISI_') === 0) { done(); bantuKoneksi(true); return err('GAS_URL belum diisi di js/config.js'); }
+  const isi = { fn: fn, args: args }; if (sesudah) isi.sesudah = sesudah;
+  kirimServer(isi, 0).then(r => { done(); bantuKoneksi(false); r && r.success ? ok && ok(r.data, r.message, r) : err(r && r.message); },
+    () => { done(); bantuKoneksi(true); err('Gagal terhubung ke server.'); });
 }
 function unlock() { document.querySelectorAll('#gI button:disabled').forEach(b => { b.disabled = false; b.textContent = 'Mulai Kerjakan Ujian'; }); }
+
+// ── Sesi di tab ini: muat ulang halaman tidak perlu login lagi. Hilang saat tab ditutup. ──
+const ss = {
+  ambil: k => { try { return JSON.parse(sessionStorage.getItem(k)); } catch (e) { return null; } },
+  simpan: (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+  hapus: k => { try { sessionStorage.removeItem(k); } catch (e) {} }
+};
+const ingat = () => ss.simpan('tka_masuk', { tok: S.tok, u: S.u, page: S.page, kode: S.kode || '' });
+
+// ── Pustaka berat dimuat hanya saat dibutuhkan (peserta tidak perlu mengunduhnya) ──
+const LIB = { xlsx: ['XLSX', 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'], chart: ['Chart', 'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js'] }, janji = {};
+function muatLib(n) {
+  if (window[LIB[n][0]]) return Promise.resolve(true);
+  return janji[n] || (janji[n] = new Promise(ok => {
+    const s = document.createElement('script'); s.src = LIB[n][1];
+    s.onload = () => ok(true); s.onerror = () => { delete janji[n]; s.remove(); ok(false); };
+    document.head.appendChild(s);
+  }));
+}
 
 // ── Daftar & masuk ──
 let tipe = 'siswa', terbuka = false;
@@ -40,16 +82,19 @@ function daftarUI(e) {
 }
 function doLoginUI(e) {
   e.preventDefault(); const b = $('lb'); b.disabled = true;
-  api('doLogin', [$('un').value, $('pw').value, tipe], d => {
-    b.disabled = false; $('pw').value = ''; S.tok = d.token; S.u = d.user;
-    d.user.peran === 'Siswa' ? openGate() : openStaff();
-  }, false, m => { b.disabled = false; toast(m, 'err'); });
+  b.innerHTML = 'Memeriksa…';
+  const selesai = () => { b.disabled = false; b.innerHTML = 'Masuk <i class="bi bi-arrow-right"></i>'; };
+  api('doLogin', [$('un').value, $('pw').value, tipe], (d, m, r) => {
+    selesai(); $('pw').value = ''; S.tok = d.token; S.u = d.user; S.page = 'overview'; S.kode = ''; ingat();
+    if (d.user.peran === 'Siswa') return openGate();
+    openStaff(r.sesudah && r.sesudah[0]);
+  }, false, m => { selesai(); toast(m, 'err'); }, tipe === 'staf' ? [['dashboard']] : null);
 }
 function logout(silent) {
   guardOff(); $('lck').hidden = true; $('wrn').hidden = true; $('frm').hidden = true; dlgClose();
   if (S.tok && !silent) api('doLogout', [S.tok], null, true);
-  [S.tm, S.sv, S.rf].forEach(clearInterval); Object.values(S.ch).forEach(c => c.destroy());
-  Object.assign(S, { tok: null, u: null, cache: {}, ch: {}, q: {}, jw: {}, soal: [], kirim: false }); view('v-login');
+  [S.tm, S.sv, S.rf].forEach(clearInterval); Object.values(S.ch).forEach(c => c.destroy()); ss.hapus('tka_masuk'); ss.hapus('tka_data'); D = {}; jalan = {}; S.epoch++; S.kode = '';
+  Object.assign(S, { tok: null, u: null, ch: {}, q: {}, jw: {}, soal: [], kirim: false }); view('v-login');
 }
 
 // ── Peserta: token → ujian ──
@@ -57,11 +102,19 @@ function openGate() { $('gN').textContent = S.u.nama; $('gK').textContent = `NIS
 function lanjutMapel() { openGate(); }
 const fmtJ = s => { const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})$/.exec(String(s || '')); return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}` : '—'; };
 function cekTokenUI() {
-  api('cekToken', [S.tok, $('tk').value], d => {
-    S.ses = d;
+  const kode = $('tk').value.trim(); if (!kode) return;
+  $('gI').innerHTML = '<div class="mut small">Memeriksa token…</div>';
+  api('cekToken', [S.tok, kode], d => {
+    S.ses = d; S.kode = kode; ingat();
     $('gI').innerHTML = `<div class="gl in"><b>${esc(d.mapel)}</b><div class="mut small">${esc(d.durasi)} menit · ${esc(d.jumlah)} soal</div>${d.mulai || d.selesai ? `<div class="mut small">Jadwal: ${fmtJ(d.mulai)} – ${fmtJ(d.selesai)} WIB</div>` : ''}
       <button class="btn-p w-100 mt-3" onclick="mulai()">Mulai Kerjakan Ujian <i class="bi bi-arrow-right"></i></button></div>`;
-  });
+  }, false, m => { $('gI').innerHTML = ''; toast(m, 'err'); });
+}
+/** unduh semua gambar soal di latar agar pindah nomor tidak menunggu */
+function praMuatGambar(daftar) {
+  const antre = daftar.map(q => q.img).filter(Boolean);
+  const lanjut = () => { const u = antre.shift(); if (!u) return; const i = new Image(); i.referrerPolicy = 'no-referrer'; i.onload = i.onerror = lanjut; i.src = sumberGambar(u)[0]; };
+  lanjut(); lanjut(); lanjut();
 }
 const lsKey = () => 'tka_' + S.ses.idSesi + '_' + S.u.id;
 const simpanLokal = () => { try { localStorage.setItem(lsKey(), JSON.stringify({ jw: S.jw, q: S.q })); } catch (e) {} };
@@ -75,7 +128,7 @@ function mulai() {
     // hanya jawaban yang belum terkirim yang diambil dari perangkat (agar hasil "Reset" tidak terisi jawaban lama)
     try { const l = JSON.parse(localStorage.getItem(lsKey()) || 'null'); if (l) Object.keys(l.q || {}).forEach(id => { S.jw[id] = l.jw[id]; S.q[id] = l.q[id]; }); } catch (e) {}
     $('eM').textContent = S.ses.mapel; $('eS').textContent = `${S.u.nama} · NISN ${S.u.id}`;
-    view('v-exam'); drawQ(); startTimer(); flush(); guardOn();
+    view('v-exam'); drawQ(); startTimer(); flush(); guardOn(); praMuatGambar(S.soal);
   });
 }
 /** Link Google Drive "Bagikan" adalah halaman web, bukan file gambar → ubah ke alamat gambarnya */
@@ -184,24 +237,75 @@ const NAV = [['overview', 'Overview', 'bi-house-door', 'DASHBOARD TKA'], ['peser
 const LBL = { nisn: 'NISN', nama: 'Nama', sekolah: 'Asal Sekolah', kelas: 'Kelas', status: 'Status', username: 'Username', peran: 'Peran', mapel: 'Mata Pelajaran', id: 'ID', token: 'Token', durasi: 'Menit', mulai: 'Mulai', selesai: 'Selesai', acak_soal: 'Acak Soal', acak_opsi: 'Acak Opsi', tipe: 'Tipe', pertanyaan: 'Pertanyaan', kunci: 'Kunci', bobot: 'Bobot', id_sesi: 'Sesi', benar: 'Benar', jumlah: 'Jumlah Soal', nilai: 'Nilai', kategori: 'Kategori', waktu_mulai: 'Mulai', waktu_selesai: 'Selesai', jenis: 'Jenis', waktu: 'Waktu' };
 const SEMBUNYI = { soal: ['stimulus', 'a', 'b', 'c', 'd', 'e', 'label', 'gambar'], pelanggaran: ['id'] };
 const ADMIN_SAJA = ['peserta', 'guru', 'pengaturan'];
-function openStaff() {
-  const items = NAV.filter(n => !(ADMIN_SAJA.includes(n[0]) && S.u.peran !== 'Admin'));
-  $('nav').innerHTML = items.map(n => `<a data-p="${n[0]}" onclick="go('${n[0]}')"><i class="bi ${n[2]}"></i>${n[1]}</a>`).join('');
-  view('v-staff'); go('overview'); clearInterval(S.rf);
-  S.rf = setInterval(() => { if (['overview', 'monitoring', 'pelanggaran'].includes(S.page) && !document.hidden) load(S.page, true); }, 20000);
+/* Data admin: tampil dari memori seketika, disegarkan di latar. Semua menu diambil sekaligus dalam 1 panggilan. */
+let D = {}, jalan = {}, aktif = Date.now(), detak = 0;
+const SEGAR = 30000;
+const kunciHal = p => p === 'overview' ? 'dashboard' : p === 'pengaturan' ? 'getPengaturan' : 'tabel:' + (p === 'monitoring' ? 'rekap' : p);
+const permintaan = k => k.startsWith('tabel:') ? ['tabel', k.slice(6)] : [k];
+const menuSaya = () => NAV.filter(n => !(ADMIN_SAJA.includes(n[0]) && S.u.peran !== 'Admin'));
+const semuaKunci = () => [...new Set(menuSaya().map(n => kunciHal(n[0])))];
+let _sd; const simpanData = () => { clearTimeout(_sd); _sd = setTimeout(() => { if (S.tok) ss.simpan('tka_data', D); }, 800); };
+/** simpan hasil server; gambar ulang hanya bila isi menu yang sedang dibuka berubah */
+function terima(k, data) {
+  const lama = D[k], teks = JSON.stringify(data);
+  D[k] = { d: data, s: teks, t: Date.now() }; simpanData();
+  if ((!lama || lama.s !== teks) && kunciHal(S.page) === k) gambar(S.page, true);
+}
+function ambil(daftar, diam) {
+  daftar = daftar.filter(k => !jalan[k]).slice(0, 10); if (!daftar.length || !S.tok) return;
+  const ep = S.epoch; daftar.forEach(k => jalan[k] = ep + 1);
+  const lepas = () => daftar.forEach(k => { if (jalan[k] === ep + 1) delete jalan[k]; });
+  const gagal = m => {
+    lepas(); const k = S.tok ? kunciHal(S.page) : '';
+    if (daftar.includes(k) && !D[k]) $('pg').innerHTML = `<div class="gl p-4 text-center"><p class="mut">${esc(m)}</p><button class="btn-g" onclick="segarkan()">Coba lagi</button></div>`;
+    else if (!diam) toast(m, 'err');
+  };
+  const usang = () => { lepas(); return ep !== S.epoch; }; // ada penulisan sesudah permintaan ini → buang
+  if (daftar.length === 1) {
+    const q = permintaan(daftar[0]);
+    api(q[0], [S.tok].concat(q.slice(1)), d => { if (!usang()) terima(daftar[0], d); }, diam, gagal);
+  } else api('muat', [S.tok, daftar.map(permintaan)], h => { if (!usang()) h.forEach((r, i) => { if (r.success) terima(daftar[i], r.data); else if (daftar[i] === kunciHal(S.page)) gagal(r.message); }); }, diam, gagal);
+}
+const basi = k => !D[k] || D[k].basi || Date.now() - D[k].t > SEGAR;
+/** semua aksi tulis admin lewat sini: hasil + daftar terbaru datang dalam 1 panggilan */
+function tulis(fn, args, ok, fail, diam) {
+  S.epoch++; jalan = {}; Object.values(D).forEach(x => x.basi = true);
+  const k = [...new Set([kunciHal(S.page), 'dashboard'])];
+  api(fn, [S.tok].concat(args), (d, m, r) => {
+    S.epoch++; jalan = {};
+    (r.sesudah || []).forEach((x, i) => { if (x.success) terima(k[i], x.data); });
+    ok && ok(d, m);
+    ambil(semuaKunci().filter(x => !D[x] || D[x].basi), true); // menu lain disegarkan di latar
+  }, diam, m => { fail ? fail(m) : toast(m, 'err'); ambil([kunciHal(S.page)], true); }, k.map(permintaan));
+}
+function openStaff(awal) {
+  $('nav').innerHTML = menuSaya().map(n => `<a data-p="${n[0]}" onclick="go('${n[0]}')"><i class="bi ${n[2]}"></i>${n[1]}</a>`).join('');
+  view('v-staff'); if (awal && awal.success) terima('dashboard', awal.data);
+  go(menuSaya().some(n => n[0] === S.page) ? S.page : 'overview');
+  setTimeout(() => ambil(semuaKunci().filter(basi), true), 50); // siapkan semua menu
+  muatLib('chart'); muatLib('xlsx');
+  clearInterval(S.rf); S.rf = setInterval(() => { // segarkan otomatis; melambat bila ditinggal
+    detak++; if (document.hidden || (Date.now() - aktif > 120000 && detak % 4)) return;
+    if (['overview', 'monitoring', 'pelanggaran'].includes(S.page)) ambil([kunciHal(S.page)], true);
+  }, 30000);
 }
 function go(p) {
-  S.page = p; $('side').classList.remove('open');
+  S.page = p; ingat(); $('side').classList.remove('open');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.p === p));
   const n = NAV.find(x => x[0] === p); $('pT').textContent = n[3]; $('pS').textContent = S.u.nama + ' · ' + S.u.peran;
-  if (S.cache[p]) render(p, S.cache[p]); else $('pg').innerHTML = '<div class="sk"></div>';
-  load(p, !!S.cache[p]);
+  const k = kunciHal(p);
+  if (D[k]) gambar(p); else $('pg').innerHTML = '<div class="sk"></div>';
+  if (basi(k)) ambil([k], !!D[k]);
 }
-function load(p, quiet) {
-  const fn = p === 'overview' ? 'dashboard' : p === 'pengaturan' ? 'getPengaturan' : 'tabel';
-  api(fn, fn === 'tabel' ? [S.tok, p === 'monitoring' ? 'rekap' : p] : [S.tok], d => { S.cache[p] = d; if (S.page !== p) return; const c = $('sq') && $('sq').value; if (quiet && p === 'pengaturan') return; render(p, d); if (c && $('sq')) { $('sq').value = c; tbody(p); } }, quiet);
+/** tombol "Muat ulang" */
+function segarkan() { const k = kunciHal(S.page); delete jalan[k]; ambil([k], false); }
+function gambar(p, latar) {
+  if (latar && p === 'pengaturan' && $('pg').contains(document.activeElement)) return; // jangan timpa yang sedang diketik
+  const c = $('sq'), cari = latar && c ? c.value : '', fokus = c && document.activeElement === c;
+  render(p, D[kunciHal(p)].d);
+  if (cari && $('sq')) { $('sq').value = cari; tbody(p); }
+  if (fokus && latar && $('sq')) $('sq').focus();
 }
-const reload = p => { delete S.cache[p]; load(p); };
 function render(p, d) { p === 'overview' ? overview(d) : p === 'pengaturan' ? pengaturan(d) : table(p, d); }
 const bd = s => `<span class="bd s-${esc(String(s).split(' ')[0])}">${esc(s)}</span>`;
 function overview(d) {
@@ -212,7 +316,10 @@ function overview(d) {
   <div class="gl cd"><h6>Aktivitas Terbaru</h6><div class="tw"><table><tr><th>NISN</th><th>Nama</th><th>Sekolah</th><th>Mata Pelajaran</th><th>Status</th><th>Nilai</th></tr>
   ${d.recent.map(r => `<tr><td>${esc(r.nisn)}</td><td>${esc(r.nama)}</td><td>${esc(r.sekolah)}</td><td>${esc(r.mapel)}</td><td>${bd(r.status)}</td><td>${esc(r.nilai)}</td></tr>`).join('') || '<tr><td colspan="6" class="mut">Belum ada aktivitas.</td></tr>'}</table></div></div>`;
   Object.values(S.ch).forEach(c => c.destroy()); S.ch = {};
-  if (typeof Chart === 'undefined') return;
+  muatLib('chart').then(ok => { if (ok && S.page === 'overview' && $('c1')) grafik(d); });
+}
+function grafik(d) {
+  Object.values(S.ch).forEach(c => c.destroy());
   const tx = '#9aa3c7', k = Object.keys(d.kat);
   S.ch.a = new Chart($('c1'), { type: 'bar', data: { labels: k, datasets: [{ data: k.map(x => d.kat[x]), backgroundColor: ['#22d3ee', '#34d399', '#fbbf24', '#fb7185'], borderRadius: 6 }] }, options: { responsive: true, maintainAspectRatio: false, animation: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { color: tx } }, y: { beginAtZero: true, ticks: { color: tx, precision: 0 } } } } });
 }
@@ -233,7 +340,7 @@ function table(p, d) {
   <div class="tw"><table><thead><tr>${cols.map(c => `<th>${esc(LBL[c] || c)}</th>`).join('')}${ACT[p] ? '<th class="ak">Aksi</th>' : ''}</tr></thead><tbody id="tb"></tbody></table></div></div>`;
   tbody(p);
 }
-let _st; const srch = p => { clearTimeout(_st); _st = setTimeout(() => tbody(p), 250); };
+let _st; const srch = p => { clearTimeout(_st); _st = setTimeout(() => tbody(p), 80); };
 function sel(c, v) {
   if (c === 'status' || c === 'kategori') return v === '' ? '' : bd(v);
   if (c === 'mulai' || c === 'selesai') return esc(fmtJ(v));
@@ -248,15 +355,26 @@ function tbody(p) {
     .filter(a => (adm || !(a[3] || (p === 'rekap' && a[0] !== 'reset'))) && !(p === 'guru' && r.peran !== 'Guru'))
     .map(a => `<button class="btn-g act ${a[2] && a[0] === 'del' ? 'dg' : ''}" onclick="rowAct('${a[0]}',${i})">${a[0] === 'tog' ? (r.status === 'Aktif' ? 'Tutup' : 'Aktifkan') : a[1]}</button>`).join(' ')}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${S.cols.length + 1}" class="mut">Tidak ada data.</td></tr>`;
 }
+/** ubah data di layar dulu; bila server menolak, data asli diambil lagi */
+function optimis(p, ubah) {
+  const k = kunciHal(p); if (!D[k]) return;
+  const d = JSON.parse(D[k].s); ubah(d); D[k] = { d: d, s: JSON.stringify(d), t: Date.now() }; gambar(p, true);
+}
 function rowAct(a, i) {
-  const r = S.fr[i], p = S.page, kirim = (fn, args) => api(fn, [S.tok].concat(args), (x, m) => { toast(m, 'ok'); delete S.cache.overview; reload(p); });
+  const r = S.fr[i], p = S.page, kirim = (fn, args) => tulis(fn, args, (x, m) => toast(m, 'ok'));
   if (a === 'edit') return ({ peserta: formPeserta, guru: formGuru, sesi: formSesi, soal: formSoal })[p](r);
   if (a === 'del') {
     const id = String(p === 'peserta' ? r.nisn : p === 'guru' ? r.username : r.id);
     const ket = p === 'peserta' ? r.nama + ' (' + id + ') beserta seluruh hasil ujiannya akan dihapus permanen.' : (p === 'pelanggaran' ? 'Catatan pelanggaran ' + r.nama : id) + ' akan dihapus permanen.';
-    return dlg('Hapus data ini?', ket, () => kirim('hapus', [p, id]));
+    return dlg('Hapus data ini?', ket, () => {
+      optimis(p, d => { const c = d.cols.indexOf(p === 'peserta' ? 'nisn' : p === 'guru' ? 'username' : 'id'); d.rows = d.rows.filter(x => String(x[c]) !== id); });
+      tulis('hapus', [p, id], (x, m) => toast(m, 'ok'), null, true);
+    });
   }
-  if (a === 'tog') return kirim('statusSesi', [r.id]);
+  if (a === 'tog') {
+    optimis(p, d => { const c = d.cols.indexOf('id'), s = d.cols.indexOf('status'); d.rows.forEach(x => { if (x[c] === r.id) x[s] = x[s] === 'Aktif' ? 'Ditutup' : 'Aktif'; }); });
+    return tulis('statusSesi', [r.id], (x, m) => toast(m, 'ok'), null, true);
+  }
   if (a === 'acak') return dlg('Acak token baru?', 'Token lama langsung tidak berlaku.', () => kirim('acakToken', [r.id]));
   if (a === 'kunci') return dlg('Buka kunci ujian?', r.nama + ' dapat melanjutkan ujian dan hitungan pelanggarannya direset.', () => kirim('bukaKunci', [r.id_sesi, String(r.nisn)]));
   if (a === 'reset') return dlg('Reset hasil peserta?', `${r.nama} (${r.nisn}) · sesi ${r.id_sesi}. Nilai dan jawaban dihapus; peserta mengulang dari awal.`, () => kirim('resetPeserta', [r.id_sesi, String(r.nisn)]));
@@ -276,23 +394,27 @@ function frm(title, fields, fn, vals) {
   };
 }
 /** form ditutup hanya bila server menerima, agar isian tidak hilang saat ditolak */
-function simpanForm(fn, d, e, p) { const b = $('fOk'); b.disabled = true; api(fn, [S.tok, d, e], (x, m) => { b.disabled = false; $('frm').hidden = true; toast(m, 'ok'); delete S.cache.overview; reload(p); }, false, m => { b.disabled = false; toast(m, 'err'); }); }
+function simpanForm(fn, d, e) {
+  const b = $('fOk'), pulih = () => { b.disabled = false; b.textContent = 'Simpan'; };
+  b.disabled = true; b.textContent = 'Menyimpan…';
+  tulis(fn, [d, e], (x, m) => { pulih(); $('frm').hidden = true; toast(m, 'ok'); }, m => { pulih(); toast(m, 'err'); });
+}
 const sandi = e => ['password', e ? 'Kata sandi baru (kosongkan jika tidak diubah)' : 'Kata sandi (min. 6 karakter)', 'password', e];
 function formPeserta(r) {
   const e = !!r;
   frm(e ? 'Edit Peserta / Reset Sandi' : 'Tambah Peserta', [['nisn', 'NISN (10 angka)', 'text', 0, e], ['nama', 'Nama lengkap', 'text'], ['sekolah', 'Asal sekolah', 'text'], ['kelas', 'Kelas', 'text'], ['status', 'Status', 'select:Aktif|Nonaktif'], sandi(e)],
-    d => simpanForm('simpanPeserta', d, e, 'peserta'), r || { status: 'Aktif' });
+    d => simpanForm('simpanPeserta', d, e), r || { status: 'Aktif' });
 }
 function formGuru(r) {
   const e = !!r;
   frm(e ? 'Edit Akun Guru' : 'Tambah Akun Guru', [['username', 'Username', 'text', 0, e], ['nama', 'Nama lengkap', 'text'], ['mapel', 'Mata pelajaran (sama persis dengan Bank Soal)', 'text'], sandi(e)],
-    d => simpanForm('simpanGuru', d, e, 'guru'), r || {});
+    d => simpanForm('simpanGuru', d, e), r || {});
 }
 function formSesi(r) {
   const e = !!r, yn = x => x ? 'Ya' : 'Tidak';
   frm(e ? 'Edit Sesi Ujian' : 'Tambah Sesi Ujian', [['id', 'ID Sesi (mis. MTK-GEL1)', 'text', 0, e], ['mapel', 'Mata pelajaran (sama persis dengan Bank Soal)', 'text'], ['kelas', 'Kelas yang diizinkan (pisahkan koma; kosong = semua)', 'text', 1], ['sekolah', 'Sekolah yang diizinkan (pisahkan koma; kosong = semua)', 'text', 1], ['token', 'Token (kosong = acak)', 'text', 1], ['durasi', 'Durasi (menit)', 'number'],
     ['mulai', 'Mulai (WIB, opsional)', 'datetime-local', 1], ['selesai', 'Batas mulai terakhir (WIB, opsional)', 'datetime-local', 1], ['status', 'Status', 'select:Aktif|Ditutup'], ['acak_soal', 'Acak urutan soal', 'select:Ya|Tidak'], ['acak_opsi', 'Acak pilihan jawaban', 'select:Ya|Tidak']],
-    d => simpanForm('simpanSesi', d, e, 'sesi'),
+    d => simpanForm('simpanSesi', d, e),
     e ? Object.assign({}, r, { mulai: String(r.mulai).replace(' ', 'T'), selesai: String(r.selesai).replace(' ', 'T'), acak_soal: yn(r.acak_soal), acak_opsi: yn(r.acak_opsi) }) : { durasi: 75, status: 'Aktif', acak_soal: 'Ya', acak_opsi: 'Ya' });
 }
 function formSoal(r) {
@@ -300,7 +422,7 @@ function formSoal(r) {
   frm(e ? 'Edit Soal' : 'Tambah Soal', [['id', 'ID Soal (kosong = otomatis)', 'text', 1, e], ['mapel', 'Mata pelajaran', 'text', 0, g], ['tipe', 'Tipe (PG = satu jawaban · PGK = banyak jawaban · KATEGORI = tabel Benar/Salah)', 'select:PG|PGK|KATEGORI'],
     ['stimulus', 'Stimulus / bacaan (opsional; samakan teksnya untuk soal grup)', 'textarea', 1], ['pertanyaan', 'Pertanyaan', 'textarea'], ['a', 'Pilihan / Pernyataan A', 'text'], ['b', 'Pilihan / Pernyataan B', 'text'], ['c', 'Pilihan / Pernyataan C', 'text', 1], ['d', 'Pilihan / Pernyataan D', 'text', 1], ['e', 'Pilihan / Pernyataan E', 'text', 1],
     ['kunci', 'Kunci — PG: B · PGK: A,C · KATEGORI: 1,2,1 (1 = label pertama, 2 = label kedua)', 'text'], ['label', 'Label KATEGORI (kosong = Benar|Salah)', 'text', 1], ['bobot', 'Bobot (kosong = 1)', 'number', 1], ['gambar', 'URL gambar (opsional)', 'text', 1]],
-    d => simpanForm('simpanSoal', d, e, 'soal'), r || { mapel: g ? S.u.mapel : '', tipe: 'PG' });
+    d => simpanForm('simpanSoal', d, e), r || { mapel: g ? S.u.mapel : '', tipe: 'PG' });
   // pratinjau: admin langsung tahu apakah link gambar bisa dibuka peserta
   const inp = $('f_gambar');
   inp.insertAdjacentHTML('afterend', '<img id="pvImg" class="qimg mt-2" hidden alt="Pratinjau gambar"><div id="pvErr" class="imgerr" hidden></div>');
@@ -309,12 +431,12 @@ function formSoal(r) {
 }
 function hapusSemua() {
   frm('Hapus SEMUA soal', [['k', 'Ketik HAPUS untuk konfirmasi (tidak bisa dibatalkan)', 'text']],
-    d => { if (d.k !== 'HAPUS') return toast('Konfirmasi salah.', 'err'); $('frm').hidden = true; api('hapusSemuaSoal', [S.tok], (x, m) => { toast(m, 'ok'); reload('soal'); }); });
+    d => { if (d.k !== 'HAPUS') return toast('Konfirmasi salah.', 'err'); $('frm').hidden = true; tulis('hapusSemuaSoal', [], (x, m) => toast(m, 'ok')); });
 }
 
 // ── Excel ──
-const xl = () => typeof XLSX !== 'undefined' || (toast('Pustaka Excel belum termuat, coba lagi sebentar.', 'err'), false);
-function xlsDown(f, h, rows) { if (!xl()) return; const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([h].concat(rows)), 'Data'); XLSX.writeFile(wb, f); }
+const xl = () => muatLib('xlsx').then(ok => (ok || toast('Pustaka Excel gagal dimuat. Periksa internet.', 'err'), ok));
+async function xlsDown(f, h, rows) { if (!await xl()) return; const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([h].concat(rows)), 'Data'); XLSX.writeFile(wb, f); }
 const TPL = {
   peserta: ['template-peserta.xlsx', ['NISN', 'Nama', 'Asal_Sekolah', 'Kelas', 'Password'], [['0012345678', 'Contoh Peserta', 'SMA Contoh', 'XII IPA 1', '']]],
   soal: ['template-bank-soal.xlsx', ['ID_Soal', 'Mapel', 'Tipe', 'Stimulus', 'Pertanyaan', 'A', 'B', 'C', 'D', 'E', 'Kunci', 'Label', 'Bobot', 'URL_Gambar'], [
@@ -323,17 +445,16 @@ const TPL = {
     ['', 'Matematika', 'KATEGORI', 'Sebuah persegi memiliki panjang sisi 6 cm.', 'Tentukan benar atau salah setiap pernyataan.', 'Kelilingnya 24 cm', 'Luasnya 30 cm²', 'Keempat sudutnya siku-siku', '', '', '1,2,1', 'Benar|Salah', 1, '']]]
 };
 function tpl(k) { xlsDown(TPL[k][0], TPL[k][1], TPL[k][2]); }
-function pick(k) { S.imp = k; $('fi').value = ''; $('fi').click(); }
-function fileChosen(inp) {
-  const f = inp.files[0]; if (!f || !xl()) return; const k = S.imp, rd = new FileReader();
+function pick(k) { muatLib('xlsx'); S.imp = k; $('fi').value = ''; $('fi').click(); }
+async function fileChosen(inp) {
+  const f = inp.files[0]; if (!f || !await xl()) return; const k = S.imp, rd = new FileReader();
   rd.onload = () => {
     let rows; try { const wb = XLSX.read(rd.result, { type: 'array', raw: true }); rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: false }); } catch (e) { return toast('File tidak bisa dibaca.', 'err'); }
     if (!rows.length) return toast('File kosong.', 'err');
     dlg('Import ' + rows.length + ' baris?', f.name + ' akan ditambahkan. Data yang sudah ada dilewati.', () =>
-      api(k === 'peserta' ? 'importPeserta' : 'importSoal', [S.tok, rows], (d, m) => {
+      tulis(k === 'peserta' ? 'importPeserta' : 'importSoal', [rows], (d, m) => {
         toast(m + (d.dilewati ? ' ' + d.dilewati + ' dilewati.' : '') + (d.galat.length ? ' ' + d.galat[0] : ''), d.galat.length ? 'err' : 'ok');
         if (d.kredensial && d.kredensial.length) xlsDown('sandi-peserta-baru.xlsx', ['NISN', 'Nama', 'Asal_Sekolah', 'Kelas', 'Password'], d.kredensial);
-        reload(S.page);
       }));
   };
   rd.readAsArrayBuffer(f);
@@ -363,11 +484,11 @@ function setSekolah(n) {
   document.title = n ? n + ' — CBT TKA' : 'CBT TKA';
 }
 function simpanCfg() {
-  api('simpanPengaturan', [S.tok, { nama: $('s_nm').value, daftarTerbuka: $('s_dft').value, tampilNilai: $('s_tn').value, maxLanggar: $('s_mx').value, memadai: $('s_mm').value, baik: $('s_bk').value, istimewa: $('s_is').value }],
-    (d, m) => { S.cache = {}; setSekolah(d.nama); terbuka = d.daftarTerbuka; tampilDaftar(); toast(m, 'ok'); load('pengaturan'); });
+  tulis('simpanPengaturan', [{ nama: $('s_nm').value, daftarTerbuka: $('s_dft').value, tampilNilai: $('s_tn').value, maxLanggar: $('s_mx').value, memadai: $('s_mm').value, baik: $('s_bk').value, istimewa: $('s_is').value }],
+    (d, m) => { setSekolah(d.nama); terbuka = d.daftarTerbuka; tampilDaftar(); simpanPublik(d.nama, d.daftarTerbuka); toast(m, 'ok'); });
 }
 function ganti() { api('gantiSandi', [S.tok, $('s_old').value, $('s_new').value], (d, m) => { $('s_old').value = $('s_new').value = ''; toast(m, 'ok'); }); }
-function bersih() { api('bersihkanCache', [S.tok], (d, m) => toast(m, 'ok')); }
+function bersih() { tulis('bersihkanCache', [], (d, m) => toast(m, 'ok')); }
 
 // ── Anti-nyontek (sisi klien; kunci ditegakkan server) ──
 const AC = { on: false, last: 0, fs: false };
@@ -395,9 +516,22 @@ document.addEventListener('keydown', e => {
   if (e.key === 'F12' || e.key === 'PrintScreen' || (m && ['c', 'v', 'x', 'a', 'p', 's', 'u'].includes(x)) || (m && e.shiftKey && ['i', 'j', 'c'].includes(x))) e.preventDefault();
 });
 
+const simpanPublik = (nama, buka) => { try { localStorage.setItem('tka_publik', JSON.stringify({ nama: nama, terbuka: buka })); } catch (e) {} };
+function terapkanPublik(d) { terbuka = d.terbuka; setSekolah(d.nama); tampilDaftar(); }
+['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => aktif = Date.now(), { passive: true }));
+// niat: kursor/jari mendekati menu → datanya disiapkan sebelum diklik
+document.addEventListener('pointerover', e => { const a = e.target.closest && e.target.closest('#nav a'); if (a && S.tok) { const k = kunciHal(a.dataset.p); if (basi(k)) ambil([k], true); } }, { passive: true });
+
 document.addEventListener('DOMContentLoaded', () => {
   try { document.documentElement.dataset.theme = localStorage.getItem('cbt_theme') || 'dark'; } catch (e) {}
-  $('ld').style.opacity = 0; setTimeout(() => $('ld').remove(), 300); view('v-login');
-  api('infoPublik', [], d => { terbuka = d.terbuka; setSekolah(d.nama); tampilDaftar(); }, true, m => toast(m, 'err'));
+  $('ld').remove();
+  try { const p = JSON.parse(localStorage.getItem('tka_publik')); if (p) terapkanPublik(p); } catch (e) {}
+  const m = ss.ambil('tka_masuk');
+  if (m && m.tok) { // muat ulang halaman: langsung kembali ke tempat semula
+    Object.assign(S, { tok: m.tok, u: m.u, page: m.page, kode: m.kode });
+    if (m.u.peran === 'Siswa') { openGate(); if (m.kode) { $('tk').value = m.kode; cekTokenUI(); } }
+    else { D = ss.ambil('tka_data') || {}; Object.values(D).forEach(x => x.basi = true); openStaff(); }
+  } else view('v-login');
+  api('infoPublik', [], d => { terapkanPublik(d); simpanPublik(d.nama, d.terbuka); }, true, () => {});
   $('tk').addEventListener('keydown', e => { if (e.key === 'Enter') cekTokenUI(); });
 });
