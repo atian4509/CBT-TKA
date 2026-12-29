@@ -9,6 +9,14 @@ function dlgClose() { $('dlg').hidden = true; }
 function theme() { const n = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = n; try { localStorage.setItem('cbt_theme', n); } catch (e) {} Object.values(S.ch).forEach(c => c.update()); }
 
 /** Pemanggil backend: loading bar, error handler, auto-logout jika sesi berakhir */
+const AT = {}, IN = {}, V = {}, BACA = ['dashboard', 'tabel', 'getPengaturan', 'infoDaftar', 'cekToken'];
+const hapusUmur = () => Object.keys(AT).forEach(k => delete AT[k]);
+const sudah = {};
+function lib(src, cb) {
+  if (!sudah[src]) sudah[src] = new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => { delete sudah[src]; s.remove(); no(); }; document.head.appendChild(s); });
+  sudah[src].then(cb || (() => {}), () => toast('Pustaka gagal dimuat, periksa koneksi.', 'err'));
+}
+const CHART = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js', XL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 function api(fn, args, ok, quiet, fail) {
   if (!quiet) { S.busy++; $('bar').classList.add('on'); }
   const done = () => { if (!quiet && --S.busy <= 0) $('bar').classList.remove('on'); };
@@ -16,7 +24,7 @@ function api(fn, args, ok, quiet, fail) {
   if (!API_URL || API_URL.indexOf('ISI_') === 0) { done(); return err('API_URL belum diisi di js/config.js'); }
   fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: args }) })
     .then(r => r.json())
-    .then(r => { done(); r && r.success ? ok && ok(r.data, r.message) : err(r && r.message); },
+    .then(r => { done(); r && r.success ? (BACA.includes(fn) || hapusUmur(), ok && ok(r.data, r.message)) : err(r && r.message); },
           e => { done(); err('Gagal terhubung ke server: ' + e.message); });
 }
 
@@ -40,10 +48,13 @@ function doLoginUI(e) {
   e.preventDefault(); const b = $('lb'); b.disabled = true;
   api('doLogin', [$('un').value, $('pw').value, tipe], d => {
     b.disabled = false; $('pw').value = ''; S.tok = d.token; S.u = d.user;
+    try { sessionStorage.setItem('cbt_sesi', JSON.stringify(d)); } catch (e) {}
     d.user.peran === 'Siswa' ? openGate() : openStaff();
   }, false, m => { b.disabled = false; toast(m, 'err'); });
 }
 function logout(silent) {
+  try { sessionStorage.removeItem('cbt_sesi'); } catch (e) {}
+  hapusUmur(); S.fl = false; Object.keys(IN).forEach(k => IN[k] = false);
   guardOff(); $('lck').hidden = true; $('wrn').hidden = true;
   if (S.tok && !silent) api('doLogout', [S.tok], null, true);
   [S.tm, S.sv, S.rf].forEach(clearInterval); Object.values(S.ch).forEach(c => c.destroy());
@@ -106,15 +117,19 @@ function pilih(k, v) {
   S.jw[q.id] = { j: p.sort().join(','), r: c.r }; queue(q.id); drawQ();
 }
 function ragu() { const q = S.soal[S.i], c = S.jw[q.id] || {}; S.jw[q.id] = { j: c.j || '', r: $('qR').checked }; queue(q.id); drawGrid(); }
-function jump(k) { S.i = k; drawQ(); flush(); }
+function jump(k) { S.i = k; drawQ(); } // kirim berkala, bukan tiap klik
+document.addEventListener('visibilitychange', () => { if (document.hidden && S.ses && AC.on) flush(); });
 function nav(d) { jump(Math.min(S.soal.length - 1, Math.max(0, S.i + d))); }
 function flush(cb) {
+  if (S.fl) return cb && setTimeout(() => flush(cb), 300); // satu pengiriman pada satu waktu
   const b = Object.values(S.q); if (!b.length) return cb && cb();
+  S.fl = true;
   api('simpan', [S.tok, S.ses.idSesi, b], () => {
+    S.fl = false;
     b.forEach(x => { const c = S.q[x.id]; if (c && c.j === x.j && c.r === x.r) delete S.q[x.id]; });
     try { localStorage.setItem(lsKey(), JSON.stringify({ jw: S.jw, q: S.q })); } catch (e) {}
     $('eSv').textContent = 'Tersimpan ' + new Date().toLocaleTimeString('id-ID'); cb && cb();
-  }, true, m => { $('eSv').textContent = 'Offline — jawaban aman di perangkat'; if (/terkunci/i.test(m)) return showLock(); if (/habis/i.test(m)) return submit(true); cb && cb(); });
+  }, true, m => { S.fl = false; $('eSv').textContent = 'Offline — jawaban aman di perangkat'; if (/terkunci/i.test(m)) return showLock(); if (/habis/i.test(m)) return submit(true); cb && cb(); });
 }
 const fmt = s => { s = Math.max(0, s); return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(x => String(x).padStart(2, '0')).join(':'); };
 function startTimer() {
@@ -142,23 +157,31 @@ const LBL = { Sekolah: 'Asal Sekolah', Mapel: 'Mata Uji', Kategori: 'Bentuk', Ha
 function openStaff() {
   const items = NAV.filter(n => !(['siswa', 'guru', 'pengaturan'].includes(n[0]) && S.u.peran !== 'Admin'));
   $('nav').innerHTML = items.map(n => `<a data-p="${n[0]}" onclick="go('${n[0]}')"><i class="bi ${n[2]}"></i>${n[1]}</a>`).join('');
-  view('v-staff'); go('overview'); clearInterval(S.rf);
-  items.slice(1).forEach((n, k) => setTimeout(() => load(n[0], true), 800 * (k + 1))); // prefetch: pindah menu terasa instan
-  S.rf = setInterval(() => { if (['overview', 'monitoring', 'pelanggaran'].includes(S.page)) load(S.page, true); }, 15000);
+  lib(CHART); lib(XL); view('v-staff'); go('overview'); clearInterval(S.rf);
+  items.slice(1).forEach((n, k) => setTimeout(() => load(n[0], true), 150 * (k + 1))); // prefetch: pindah menu terasa instan
+  S.rf = setInterval(() => { if (!document.hidden && ['overview', 'monitoring', 'pelanggaran'].includes(S.page)) { AT[S.page] = 0; load(S.page, true); } }, 15000);
 }
 function go(p) {
   S.page = p; $('side').classList.remove('open');
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.p === p));
   const n = NAV.find(x => x[0] === p); $('pT').textContent = n[3]; $('pS').textContent = S.u.nama + ' · ' + S.u.peran;
   if (S.cache[p]) render(p, S.cache[p]); else $('pg').innerHTML = '<div class="sk"></div>'; // tampil instan dari cache
-  load(p, !!S.cache[p]);
+  if (S.cache[p] || !IN[p]) load(p, !!S.cache[p]);
 }
 function load(p, quiet) {
-  api(p === 'overview' ? 'dashboard' : p === 'pengaturan' ? 'getPengaturan' : 'tabel', ['overview', 'pengaturan'].includes(p) ? [S.tok] : [S.tok, p === 'monitoring' ? 'rekap' : p],
-    d => { S.cache[p] = d; if (S.page === p) render(p, d); }, quiet);
+  if (quiet && (IN[p] || Date.now() - AT[p] < 30000)) return; // data masih segar: 0 panggilan
+  const v = V[p] = (V[p] || 0) + 1, tok = S.tok; IN[p] = true;
+  api(p === 'overview' ? 'dashboard' : p === 'pengaturan' ? 'getPengaturan' : 'tabel', ['overview', 'pengaturan'].includes(p) ? [S.tok] : [S.tok, p === 'monitoring' ? 'rekap' : p], d => {
+    if (v !== V[p] || tok !== S.tok) return; // respons lama diabaikan
+    IN[p] = false; AT[p] = Date.now();
+    const sama = JSON.stringify(d) === JSON.stringify(S.cache[p]); S.cache[p] = d;
+    if (S.page === p && !(sama && quiet)) render(p, d);
+  }, quiet, m => { IN[p] = false; toast(m, 'err'); });
 }
 function render(p, d) { p === 'overview' ? overview(d) : p === 'pengaturan' ? pengaturan(d) : table(p, d); }
 function overview(d) {
+  if (typeof Chart === 'undefined') return lib(CHART, () => S.page === 'overview' && overview(d));
+  Chart.defaults.animation = false;
   const g = d.pg, L = Object.keys(d.kat);
   const K = [['Total Peserta', d.total, 'c-blue'], ['Selesai', d.selesai, 'c-green'], ['Rata-rata Nilai', d.rata, 'c-cyan'], ['Mengerjakan', d.mengerjakan, 'c-purple'], ['Belum Mulai', d.belum, 'c-orange']];
   $('pg').innerHTML = `<div class="mut small mb-2">Predikat: Memadai ≥ ${g.memadai} · Baik ≥ ${g.baik} · Istimewa ≥ ${g.istimewa}</div><div class="row g-3 mb-3">${K.map(k => `<div class="col-6 col-xl"><div class="kpi ${k[2]}"><small>${k[0]}</small><b>${k[1]}</b></div></div>`).join('')}</div>
@@ -262,7 +285,7 @@ const KEYC = { siswa: ['NISN'], guru: ['ID'], sesi: ['ID_Sesi'], soal: ['ID_Soal
 function hapusBaris(p, r) { // optimistic: baris hilang seketika, server menyusul
   const kv = KEYC[p].map(c => String(r[S.cols.indexOf(c)])), cat = { sesi: ' Rekap nilai sesi ini tidak ikut terhapus.', siswa: ' Rekap skor peserta tetap tersimpan.' }[p] || '';
   dlg('Hapus data ini?', kv.join(' · ') + ' akan dihapus permanen.' + cat, () => {
-    S.rows = S.rows.filter(x => x !== r); if (S.cache[p]) S.cache[p].rows = S.cache[p].rows.filter(x => x !== r); tbody(p); toast('Data dihapus.', 'ok');
+    V[p] = (V[p] || 0) + 1; IN[p] = false; S.rows = S.rows.filter(x => x !== r); if (S.cache[p]) S.cache[p].rows = S.cache[p].rows.filter(x => x !== r); tbody(p); toast('Data dihapus.', 'ok');
     api('hapus', [S.tok, p, kv], null, true, m => { toast(m, 'err'); reload(p); });
   });
 }
@@ -363,5 +386,6 @@ document.addEventListener('DOMContentLoaded', () => {
   try { setSekolah(localStorage.getItem('cbt_nama') || ''); } catch (e) {}
   try { if (API_URL.indexOf('ISI_') !== 0) fetch(API_URL).then(r => r.json()).then(r => r && r.data && setSekolah(r.data.nama)).catch(() => {}); } catch (e) {} // pemanasan backend + ambil nama lembaga
   $('ld').style.opacity = 0; setTimeout(() => $('ld').remove(), 300); view('v-login'); muatDaftar();
+  try { const d = JSON.parse(sessionStorage.getItem('cbt_sesi')); if (d) { S.tok = d.token; S.u = d.user; d.user.peran === 'Siswa' ? openGate() : openStaff(); } } catch (e) {}
   $('tk').addEventListener('keydown', e => { if (e.key === 'Enter') cekTokenUI(); });
 });

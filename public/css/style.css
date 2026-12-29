@@ -93,3 +93,9 @@ textarea{width:100%;padding:.7rem .9rem;border-radius:12px;border:1px solid var(
 [data-theme=dark] input[type=datetime-local]{color-scheme:dark}
 
 .act.on{background:var(--ac);color:#fff}.s-Kurang{background:rgba(251,113,133,.18);color:var(--er)}.s-Memadai{background:rgba(251,191,36,.18);color:var(--wr)}.s-Baik,.s-Istimewa{background:rgba(52,211,153,.18);color:var(--ok)}
+
+/* v6: responsif */
+button,a,input,select{touch-action:manipulation}
+button:active:not(:disabled),#nav a:active{transform:scale(.97)}
+button{transition:transform .08s,opacity .15s}
+@media(max-width:991.98px){.gl{backdrop-filter:none;-webkit-backdrop-filter:none}body{background-attachment:scroll}.side{background:var(--bg2)}}
