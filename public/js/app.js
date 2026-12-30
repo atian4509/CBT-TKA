@@ -89,7 +89,7 @@ const lengkap = q => q.kat === 'BS' ? pilihan(q.id).length === q.opsi.length : p
 function drawQ() {
   const q = S.soal[S.i]; if (!q) return; const a = S.jw[q.id] || {}, p = pilihan(q.id);
   $('qNo').textContent = `Soal ${S.i + 1} dari ${S.soal.length}`; $('qB').textContent = KN[q.kat];
-  $('qTx').textContent = q.teks; $('qImg').hidden = !q.img; if (q.img) $('qImg').src = q.img;
+  $('qTx').textContent = q.teks; tampilGambar(q.img);
   $('qOp').innerHTML = q.opsi.map((o, k) => q.kat === 'BS'
     ? `<div class="opt"><span class="flex-grow-1">${esc(o.t)}</span>${['B', 'S'].map(v => `<button class="btn-g act ${p.includes(o.k + ':' + v) ? 'on' : ''}" onclick="pilih('${o.k}','${v}')">${v === 'B' ? 'Benar' : 'Salah'}</button>`).join('')}</div>`
     : `<button class="opt ${p.includes(o.k) ? 'sel' : ''}" aria-pressed="${p.includes(o.k)}" onclick="pilih('${o.k}')"><span class="ltr">${'ABCDE'[k]}</span><span>${esc(o.t)}</span></button>`).join('');
@@ -389,3 +389,25 @@ document.addEventListener('DOMContentLoaded', () => {
   try { const d = JSON.parse(sessionStorage.getItem('cbt_sesi')); if (d) { S.tok = d.token; S.u = d.user; d.user.peran === 'Siswa' ? openGate() : openStaff(); } } catch (e) {}
   $('tk').addEventListener('keydown', e => { if (e.key === 'Enter') cekTokenUI(); });
 });
+
+/* ---------- Gambar soal ---------- */
+// Link "bagikan" Google Drive adalah halaman web, bukan file gambar: ubah ke alamat gambarnya.
+function sumberGambar(url) {
+  const u = String(url || '').trim();
+  const m = /^https?:\/\/(?:drive|docs)\.google\.com\//i.test(u) && (u.match(/\/d\/([\w-]{20,})/) || u.match(/[?&]id=([\w-]{20,})/));
+  return m ? ['https://drive.google.com/thumbnail?id=' + m[1] + '&sz=w1600', 'https://lh3.googleusercontent.com/d/' + m[1] + '=w1600'] : [u];
+}
+function tampilGambar(url) {
+  const img = $('qImg'), err = $('qImgErr');
+  if (url && img.dataset.u === url && !img.hidden) return; // gambar sama: jangan muat ulang tiap klik jawaban
+  img.dataset.u = url || '';
+  img.onerror = null; img.removeAttribute('src'); img.hidden = !url; err.hidden = true;
+  if (!url) return;
+  const daftar = sumberGambar(url); let i = 0;
+  img.onerror = () => {
+    if (++i < daftar.length) { img.src = daftar[i]; return; }
+    img.hidden = true; err.hidden = false;
+  };
+  err.querySelector('button').onclick = () => tampilGambar(url);
+  img.src = daftar[0];
+}
